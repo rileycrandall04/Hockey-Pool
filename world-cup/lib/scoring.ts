@@ -257,20 +257,42 @@ export function scoreCountry(
 // ---------------------------------------------------------------------------
 
 /**
+ * For each knockout stage, the game whose win earned the trip there. A team
+ * reaches the round of 16 by winning its round-of-32 game, so that round's
+ * advancement bonus is credited to the R32 win, and so on up the bracket. The
+ * first knockout round (R32) is earned by group play, so its bonus is credited
+ * to the final group-stage game.
+ */
+const ADVANCEMENT_EARNED_IN: Partial<Record<Stage, Stage>> = {
+  r32: "group",
+  r16: "r32",
+  qf: "r16",
+  sf: "qf",
+  final: "sf",
+};
+
+/**
  * Break a country's points down game by game, mirroring `scoreCountry`'s rules
- * exactly. Returns one entry per match that earned (or lost) points, in the
- * order the matches are given, so a roster can show where each point came from.
+ * exactly. Returns one entry per game the country played, in the order the
+ * matches are given, so a roster can show where each point came from. Callers
+ * should pass matches in chronological order (as the team/country pages do).
  *
- * Attribution follows the aggregate engine:
+ * Attribution follows the aggregate engine, with one nicety: the one-time
+ * advancement bonus is credited to the game the country *won to get there*, not
+ * to the game it plays in the round it reached. Reaching the R16 earns +2, and
+ * that +2 rides on the R32 win rather than the R16 game — so a team that loses
+ * its R16 tie no longer appears to score advancement points in a loss. The
+ * first knockout round's bonus is credited to the final group-stage game.
  *   - result / goals / clean-sheet / upset land on the match they happened in
  *     (final matches, plus live matches as provisional points);
- *   - the one-time advancement bonus lands on the match at which the country
- *     first appears in a knockout stage (granted even before kickoff);
+ *   - advancement lands on the earning game (see `ADVANCEMENT_EARNED_IN`),
+ *     falling back to the reached game itself if that earlier game is absent;
  *   - the podium bonuses (champion / runner-up / third place) land on the
  *     deciding match once it is final.
  *
- * Summing every entry's `total` equals `scoreCountry(...).total`. Matches that
- * contribute nothing (0-point results, not-yet-played group games) are omitted.
+ * Summing every entry's `total` equals `scoreCountry(...).total`. Every game
+ * the country has played is listed; games not yet played are shown only if they
+ * already carry points (e.g. a fallback advancement bonus).
  */
 export function scoreCountryByMatch(
   countryId: number,
@@ -282,95 +304,111 @@ export function scoreCountryByMatch(
       m.home_country_id === countryId || m.away_country_id === countryId,
   );
 
-  const seenStages = new Set<Stage>();
-  const out: MatchBreakdown[] = [];
+  // One mutable accumulator per game, kept parallel to `mine` so advancement
+  // bonuses can be credited back to an earlier game after the fact.
+  const rows = mine.map((m) => ({
+    match_id: m.id,
+    stage: m.stage,
+    is_live: m.status === "live",
+    played: m.status === "final" || m.status === "live",
+    match_points: 0,
+    goals_for_points: 0,
+    goals_against_points: 0,
+    clean_sheet_points: 0,
+    upset_points: 0,
+    advancement_points: 0,
+    champion_points: 0,
+    runner_up_points: 0,
+    third_place_points: 0,
+  }));
 
-  for (const m of mine) {
-    // Advancement is granted the first time the country appears at a knockout
-    // stage (even for a scheduled match). Each country plays at most one match
-    // per stage, so "first seen" is simply that stage's match.
-    let advancement = 0;
-    if (!seenStages.has(m.stage)) {
-      seenStages.add(m.stage);
-      advancement = ADVANCEMENT_POINTS[m.stage];
-    }
+  // Index the games we may need to credit advancement to: the first appearance
+  // at each stage (the round "reached"), the last group-stage game, and the one
+  // game played at each knockout stage.
+  const firstIndexAtStage = new Map<Stage, number>();
+  const knockoutIndexByStage = new Map<Stage, number>();
+  let lastGroupIndex = -1;
+  mine.forEach((m, i) => {
+    if (!firstIndexAtStage.has(m.stage)) firstIndexAtStage.set(m.stage, i);
+    if (m.stage === "group") lastGroupIndex = i;
+    else knockoutIndexByStage.set(m.stage, i);
+  });
 
-    let matchPoints = 0;
-    let goalsForPoints = 0;
-    let goalsAgainstPoints = 0;
-    let cleanSheetPoints = 0;
-    let upsetPoints = 0;
-    let championPoints = 0;
-    let runnerUpPoints = 0;
-    let thirdPlacePoints = 0;
+  // Result/goals/clean-sheet/upset/podium come from final and live matches.
+  mine.forEach((m, i) => {
+    if (m.status !== "final" && m.status !== "live") return;
+    const r = rows[i];
+    const isFinalMatch = m.status === "final";
+    const isHome = m.home_country_id === countryId;
+    const oppId = isHome ? m.away_country_id : m.home_country_id;
+    const gf = (isHome ? m.home_goals : m.away_goals) ?? 0;
+    const ga = (isHome ? m.away_goals : m.home_goals) ?? 0;
+    const mult = ROUND_MULTIPLIER[m.stage];
 
-    // Result/goals/clean-sheet/upset come from final and live matches only.
-    if (m.status === "final" || m.status === "live") {
-      const isFinalMatch = m.status === "final";
-      const isHome = m.home_country_id === countryId;
-      const oppId = isHome ? m.away_country_id : m.home_country_id;
-      const gf = (isHome ? m.home_goals : m.away_goals) ?? 0;
-      const ga = (isHome ? m.away_goals : m.home_goals) ?? 0;
-      const mult = ROUND_MULTIPLIER[m.stage];
+    r.goals_for_points = gf * GOAL_FOR_POINTS * mult;
+    r.goals_against_points = ga * GOAL_AGAINST_POINTS * mult;
+    if (ga === 0) r.clean_sheet_points = CLEAN_SHEET_POINTS * mult;
 
-      goalsForPoints = gf * GOAL_FOR_POINTS * mult;
-      goalsAgainstPoints = ga * GOAL_AGAINST_POINTS * mult;
-      if (ga === 0) cleanSheetPoints = CLEAN_SHEET_POINTS * mult;
-
-      if (m.went_to_shootout) {
-        const myPens = (isHome ? m.home_pens : m.away_pens) ?? 0;
-        const oppPens = (isHome ? m.away_pens : m.home_pens) ?? 0;
-        const won = myPens > oppPens;
-        matchPoints = (won ? SHOOTOUT_WIN_POINTS : SHOOTOUT_LOSS_POINTS) * mult;
-        if (m.stage === "final" && isFinalMatch)
-          won ? (championPoints = CHAMPION_POINTS) : (runnerUpPoints = RUNNER_UP_POINTS);
-        if (m.stage === "third" && isFinalMatch && won) thirdPlacePoints = THIRD_PLACE_POINTS;
-      } else if (gf > ga) {
-        matchPoints = WIN_POINTS * mult;
-        if (m.stage === "group") {
-          const myRank = fifaRank(countryId);
-          const oppRank = fifaRank(oppId);
-          if (myRank != null && oppRank != null && myRank > oppRank) upsetPoints = UPSET_POINTS;
-        }
-        if (m.stage === "final" && isFinalMatch) championPoints = CHAMPION_POINTS;
-        if (m.stage === "third" && isFinalMatch) thirdPlacePoints = THIRD_PLACE_POINTS;
-      } else if (gf === ga) {
-        matchPoints = DRAW_POINTS * mult;
-      } else {
-        matchPoints = LOSS_POINTS * mult;
-        if (m.stage === "final" && isFinalMatch) runnerUpPoints = RUNNER_UP_POINTS;
+    if (m.went_to_shootout) {
+      const myPens = (isHome ? m.home_pens : m.away_pens) ?? 0;
+      const oppPens = (isHome ? m.away_pens : m.home_pens) ?? 0;
+      const won = myPens > oppPens;
+      r.match_points = (won ? SHOOTOUT_WIN_POINTS : SHOOTOUT_LOSS_POINTS) * mult;
+      if (m.stage === "final" && isFinalMatch)
+        won ? (r.champion_points = CHAMPION_POINTS) : (r.runner_up_points = RUNNER_UP_POINTS);
+      if (m.stage === "third" && isFinalMatch && won) r.third_place_points = THIRD_PLACE_POINTS;
+    } else if (gf > ga) {
+      r.match_points = WIN_POINTS * mult;
+      if (m.stage === "group") {
+        const myRank = fifaRank(countryId);
+        const oppRank = fifaRank(oppId);
+        if (myRank != null && oppRank != null && myRank > oppRank) r.upset_points = UPSET_POINTS;
       }
+      if (m.stage === "final" && isFinalMatch) r.champion_points = CHAMPION_POINTS;
+      if (m.stage === "third" && isFinalMatch) r.third_place_points = THIRD_PLACE_POINTS;
+    } else if (gf === ga) {
+      r.match_points = DRAW_POINTS * mult;
+    } else {
+      r.match_points = LOSS_POINTS * mult;
+      if (m.stage === "final" && isFinalMatch) r.runner_up_points = RUNNER_UP_POINTS;
     }
+  });
 
+  // Credit each reached round's advancement bonus to the game that earned it.
+  for (const stage of STAGE_ORDER) {
+    const adv = ADVANCEMENT_POINTS[stage];
+    if (adv <= 0 || !firstIndexAtStage.has(stage)) continue;
+    const earnedIn = ADVANCEMENT_EARNED_IN[stage];
+    const target =
+      earnedIn === "group"
+        ? lastGroupIndex >= 0
+          ? lastGroupIndex
+          : firstIndexAtStage.get(stage)!
+        : earnedIn != null && knockoutIndexByStage.has(earnedIn)
+          ? knockoutIndexByStage.get(earnedIn)!
+          : firstIndexAtStage.get(stage)!;
+    rows[target].advancement_points += adv;
+  }
+
+  const out: MatchBreakdown[] = [];
+  for (const r of rows) {
     const total =
-      matchPoints +
-      goalsForPoints +
-      goalsAgainstPoints +
-      cleanSheetPoints +
-      upsetPoints +
-      advancement +
-      championPoints +
-      runnerUpPoints +
-      thirdPlacePoints;
+      r.match_points +
+      r.goals_for_points +
+      r.goals_against_points +
+      r.clean_sheet_points +
+      r.upset_points +
+      r.advancement_points +
+      r.champion_points +
+      r.runner_up_points +
+      r.third_place_points;
 
-    // Only surface matches that moved the needle.
-    if (total === 0) continue;
+    // List every game the country has played; only hide not-yet-played games
+    // that carry no points.
+    if (!r.played && total === 0) continue;
 
-    out.push({
-      match_id: m.id,
-      stage: m.stage,
-      is_live: m.status === "live",
-      match_points: matchPoints,
-      goals_for_points: goalsForPoints,
-      goals_against_points: goalsAgainstPoints,
-      clean_sheet_points: cleanSheetPoints,
-      upset_points: upsetPoints,
-      advancement_points: advancement,
-      champion_points: championPoints,
-      runner_up_points: runnerUpPoints,
-      third_place_points: thirdPlacePoints,
-      total,
-    });
+    const { played: _played, ...rest } = r;
+    out.push({ ...rest, total });
   }
 
   return out;

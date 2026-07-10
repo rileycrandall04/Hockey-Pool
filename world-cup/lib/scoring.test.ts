@@ -229,18 +229,36 @@ describe("scoreCountry - live (provisional) scoring", () => {
 });
 
 describe("scoreCountryByMatch - per-game breakdown", () => {
-  const champPath: ScoringMatch[] = [
-    m({ stage: "r32", home_country_id: 1, away_country_id: 2, home_goals: 1, away_goals: 0 }),
-    m({ stage: "r16", home_country_id: 1, away_country_id: 3, home_goals: 2, away_goals: 1 }),
-    m({ stage: "qf", home_country_id: 1, away_country_id: 4, home_goals: 1, away_goals: 0 }),
-    m({ stage: "sf", home_country_id: 1, away_country_id: 2, home_goals: 3, away_goals: 1 }),
-    m({ stage: "final", home_country_id: 1, away_country_id: 3, home_goals: 1, away_goals: 0 }),
+  // A group-winner that reaches the R16 and loses there (mirrors the Brazil
+  // example: three group games, an R32 win, then an R16 defeat). Team 1 (rank
+  // 3) is the better-ranked side in every game, so no upset points arise.
+  const reachedR16: ScoringMatch[] = [
+    m({ home_country_id: 1, away_country_id: 2, home_goals: 1, away_goals: 1 }), // draw
+    m({ home_country_id: 1, away_country_id: 3, home_goals: 3, away_goals: 0 }), // win
+    m({ home_country_id: 1, away_country_id: 4, home_goals: 3, away_goals: 0 }), // win (last group)
+    m({ stage: "r32", home_country_id: 1, away_country_id: 2, home_goals: 2, away_goals: 1 }), // win
+    m({ stage: "r16", home_country_id: 1, away_country_id: 3, home_goals: 1, away_goals: 2 }), // loss
   ];
 
   it("sums per-match totals to the same grand total as scoreCountry", () => {
-    const games = scoreCountryByMatch(1, champPath, rank);
-    const perMatchTotal = games.reduce((s, g) => s + g.total, 0);
-    expect(perMatchTotal).toBeCloseTo(scoreCountry(1, champPath, rank).total, 5);
+    const perMatchTotal = scoreCountryByMatch(1, reachedR16, rank).reduce((s, g) => s + g.total, 0);
+    expect(perMatchTotal).toBeCloseTo(scoreCountry(1, reachedR16, rank).total, 5);
+  });
+
+  it("credits advancement to the earning game, never to a knockout loss", () => {
+    const games = scoreCountryByMatch(1, reachedR16, rank);
+    const groupGames = games.filter((g) => g.stage === "group");
+    const r32 = games.find((g) => g.stage === "r32");
+    const r16 = games.find((g) => g.stage === "r16");
+
+    // Reaching the R32 is credited to the final group game; reaching the R16 to
+    // the R32 win. The R16 loss itself earns zero advancement.
+    expect(groupGames.at(-1)?.advancement_points).toBe(2);
+    expect(r32?.advancement_points).toBe(2);
+    expect(r16?.advancement_points).toBe(0);
+    // The R16 loss (GF +1, GA -1) nets zero but is still shown as a played game.
+    expect(r16).toBeDefined();
+    expect(r16?.total).toBe(0);
   });
 
   it("attributes each category to the match it happened in", () => {
@@ -255,32 +273,32 @@ describe("scoreCountryByMatch - per-game breakdown", () => {
     expect(games[1].total).toBeCloseTo(9.5, 5);
   });
 
-  it("attaches the advancement bonus (and champion bonus) to the right game", () => {
+  it("credits the final's advancement to the semifinal win and keeps the champion bonus on the final", () => {
+    const champPath: ScoringMatch[] = [
+      m({ home_country_id: 1, away_country_id: 2, home_goals: 2, away_goals: 0 }),
+      m({ home_country_id: 1, away_country_id: 3, home_goals: 1, away_goals: 0 }),
+      m({ home_country_id: 1, away_country_id: 4, home_goals: 3, away_goals: 1 }), // last group
+      m({ stage: "r32", home_country_id: 1, away_country_id: 2, home_goals: 1, away_goals: 0 }),
+      m({ stage: "r16", home_country_id: 1, away_country_id: 3, home_goals: 2, away_goals: 1 }),
+      m({ stage: "qf", home_country_id: 1, away_country_id: 4, home_goals: 1, away_goals: 0 }),
+      m({ stage: "sf", home_country_id: 1, away_country_id: 2, home_goals: 3, away_goals: 1 }),
+      m({ stage: "final", home_country_id: 1, away_country_id: 3, home_goals: 1, away_goals: 0 }),
+    ];
     const games = scoreCountryByMatch(1, champPath, rank);
-    const r32 = games.find((g) => g.stage === "r32");
+    const sf = games.find((g) => g.stage === "sf");
     const final = games.find((g) => g.stage === "final");
-    expect(r32?.advancement_points).toBe(2);
-    expect(final?.advancement_points).toBe(2);
+    expect(sf?.advancement_points).toBe(2); // reaching the final rides on the SF win
+    expect(final?.advancement_points).toBe(0);
     expect(final?.champion_points).toBe(25);
+    // Total advancement is unchanged: five knockout rounds x 2 = 10.
+    expect(games.reduce((s, g) => s + g.advancement_points, 0)).toBe(10);
   });
 
-  it("includes a not-yet-played knockout game for its advancement bonus only", () => {
+  it("omits not-yet-played games that carry no points", () => {
     const games = scoreCountryByMatch(1, [
-      m({ stage: "qf", status: "scheduled", home_country_id: 1, away_country_id: 4 }),
+      m({ status: "scheduled", home_country_id: 1, away_country_id: 2 }),
     ], rank);
-    expect(games).toHaveLength(1);
-    expect(games[0]).toMatchObject({ advancement_points: 2, match_points: 0, total: 2, is_live: false });
-  });
-
-  it("omits games that contributed no points", () => {
-    // Team 2 draws 0-0 in the group (1 draw + 1 clean sheet = 2, kept) and a
-    // scheduled group game (0, dropped).
-    const games = scoreCountryByMatch(2, [
-      m({ home_country_id: 2, away_country_id: 1, home_goals: 0, away_goals: 0 }),
-      m({ status: "scheduled", home_country_id: 2, away_country_id: 3 }),
-    ], rank);
-    expect(games).toHaveLength(1);
-    expect(games[0].total).toBe(2);
+    expect(games).toHaveLength(0);
   });
 
   it("flags live games as provisional", () => {
