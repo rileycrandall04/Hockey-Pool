@@ -177,6 +177,30 @@ export interface ScoredCountryBreakdown {
   third_place: number[];
 }
 
+/**
+ * Per-match point breakdown for a single country: how many points a country
+ * earned in one specific game, split by category. Advancement bonuses attach
+ * to the match at which the country first reaches a knockout stage; the podium
+ * bonuses (champion/runner-up/third place) attach to the deciding match. Used
+ * to show a game-by-game account of where a roster's points came from.
+ */
+export interface MatchBreakdown {
+  match_id: string;
+  stage: Stage;
+  /** True while the underlying match is in progress (points are provisional). */
+  is_live: boolean;
+  match_points: number;
+  goals_for_points: number;
+  goals_against_points: number;
+  clean_sheet_points: number;
+  upset_points: number;
+  advancement_points: number;
+  champion_points: number;
+  runner_up_points: number;
+  third_place_points: number;
+  total: number;
+}
+
 export interface ScoredOwner {
   team_id: string;
   countries: ScoredCountry[];
