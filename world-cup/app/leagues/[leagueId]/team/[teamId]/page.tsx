@@ -5,6 +5,7 @@ import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { requireLeagueView } from "@/lib/league-access";
 import {
   scoreCountry,
+  scoreCountryByMatch,
   WIN_POINTS,
   DRAW_POINTS,
   LOSS_POINTS,
@@ -24,8 +25,8 @@ import { Flag } from "@/components/flag";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
-import { fmtPoints } from "@/lib/utils";
-import type { Country, ScoringMatch } from "@/lib/types";
+import { fmtPoints, fmtShortDate } from "@/lib/utils";
+import type { Country, MatchBreakdown, Match, ScoringMatch } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -72,12 +73,19 @@ export default async function TeamPage({
   const countries = (countryRows ?? []) as Country[];
   const countryById = new Map(countries.map((c) => [c.id, c]));
   const fifaRank = (id: number) => countryById.get(id)?.fifa_rank ?? null;
-  const matches = (matchRows ?? []) as ScoringMatch[];
+
+  // Sort chronologically so each country's game-by-game breakdown reads in
+  // order; matches without a kickoff time (TBD knockouts) sort to the end.
+  const matches = ((matchRows ?? []) as Match[]).sort((a, b) =>
+    (a.kickoff_utc ?? "9999").localeCompare(b.kickoff_utc ?? "9999"),
+  );
+  const matchById = new Map(matches.map((m) => [m.id, m]));
 
   const myCountryIds = (pickRows ?? []).map((p) => p.country_id as number);
   const scored = myCountryIds.map((id) => ({
     country: countryById.get(id),
-    s: scoreCountry(id, matches, fifaRank),
+    s: scoreCountry(id, matches as ScoringMatch[], fifaRank),
+    games: scoreCountryByMatch(id, matches as ScoringMatch[], fifaRank),
   }));
   const total = scored.reduce((sum, x) => sum + x.s.total, 0);
   const liveTotal = scored.reduce((sum, x) => sum + x.s.provisional_points, 0);
@@ -113,7 +121,7 @@ export default async function TeamPage({
           </Card>
         ) : (
           <div className="space-y-2">
-            {scored.map(({ country, s }) =>
+            {scored.map(({ country, s, games }) =>
               country ? (
                 <div
                   key={country.id}
@@ -149,6 +157,24 @@ export default async function TeamPage({
                     <Stat label="Runner-up" parts={s.contributions.runner_up} />
                     <Stat label="Third place" parts={s.contributions.third_place} />
                   </div>
+
+                  {games.length > 0 && (
+                    <div className="mt-2 space-y-1.5 border-t border-puck-border pt-2">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-ice-500">
+                        Game by game
+                      </div>
+                      {games.map((g) => (
+                        <GameRow
+                          key={g.match_id}
+                          leagueId={leagueId}
+                          countryId={country.id}
+                          g={g}
+                          match={matchById.get(g.match_id)}
+                          countryById={countryById}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : null,
             )}
@@ -225,6 +251,104 @@ function Stat({ label, parts }: { label: string; parts: number[] }) {
         {parts.length > 1 && <span className="text-ice-500"> ({fmtPoints(sum)})</span>}
       </span>
     </span>
+  );
+}
+
+/** Short stage labels for the game-by-game rows. */
+const STAGE_LABEL: Record<string, string> = {
+  group: "Group", r32: "R32", r16: "R16", qf: "QF",
+  sf: "SF", third: "3rd place", final: "Final",
+};
+
+/** The per-category point fields of a match breakdown, in display order. */
+const GAME_CATEGORIES: Array<[keyof MatchBreakdown, string]> = [
+  ["match_points", "Result"],
+  ["goals_for_points", "Goals for"],
+  ["goals_against_points", "Goals against"],
+  ["clean_sheet_points", "Clean sheet"],
+  ["upset_points", "Upset"],
+  ["advancement_points", "Advancement"],
+  ["champion_points", "Champion"],
+  ["runner_up_points", "Runner-up"],
+  ["third_place_points", "Third place"],
+];
+
+/**
+ * One game's contribution to a country's total: the opponent and score on top,
+ * then the non-zero point categories that made up the match's points. Links to
+ * the full game page.
+ */
+function GameRow({
+  leagueId,
+  countryId,
+  g,
+  match,
+  countryById,
+}: {
+  leagueId: string;
+  countryId: number;
+  g: MatchBreakdown;
+  match?: Match;
+  countryById: Map<number, Country>;
+}) {
+  const isHome = match ? match.home_country_id === countryId : true;
+  const oppId = match ? (isHome ? match.away_country_id : match.home_country_id) : null;
+  const opp = oppId != null ? countryById.get(oppId) : undefined;
+  const myGoals = match ? (isHome ? match.home_goals : match.away_goals) : null;
+  const oppGoals = match ? (isHome ? match.away_goals : match.home_goals) : null;
+  const hasScore = myGoals != null && oppGoals != null;
+  const pens =
+    match?.went_to_shootout && match.home_pens != null && match.away_pens != null
+      ? ` (${isHome ? match.home_pens : match.away_pens}–${isHome ? match.away_pens : match.home_pens} pens)`
+      : "";
+
+  const parts = GAME_CATEGORIES.filter(([key]) => (g[key] as number) !== 0);
+
+  const inner = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5 text-xs text-ice-200">
+          <span className="shrink-0 text-[10px] uppercase tracking-wider text-ice-500">
+            {STAGE_LABEL[g.stage] ?? g.stage}
+          </span>
+          <span className="text-ice-400">vs</span>
+          <Flag code={opp?.code} url={opp?.flag_url} />
+          <span className="truncate">{opp?.name ?? "TBD"}</span>
+          {hasScore && (
+            <span className="shrink-0 text-ice-400">
+              {myGoals}–{oppGoals}{pens}
+            </span>
+          )}
+          {match?.kickoff_utc && (
+            <span className="shrink-0 text-[10px] text-ice-600">{fmtShortDate(match.kickoff_utc)}</span>
+          )}
+        </span>
+        <span className="shrink-0 text-xs font-semibold text-ice-50">
+          {sgn(g.total)}
+          {g.is_live && <span className="ml-1 text-[10px] text-amber-400">🔴</span>}
+        </span>
+      </div>
+      <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0 text-[11px] text-ice-500">
+        {parts.map(([key, label]) => (
+          <span key={key}>
+            {label} <span className="text-ice-300">{sgn(g[key] as number)}</span>
+          </span>
+        ))}
+      </div>
+    </>
+  );
+
+  // A live/final game links through to its full game page; a not-yet-played
+  // advancement-only row has no result page worth opening.
+  return match ? (
+    <Link
+      href={`/leagues/${leagueId}/games/${match.id}`}
+      className="block rounded px-1.5 py-1 hover:bg-puck-bg"
+    >
+      {inner}
+    </Link>
+  ) : (
+    <div className="px-1.5 py-1">{inner}</div>
   );
 }
 

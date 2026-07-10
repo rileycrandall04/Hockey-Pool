@@ -1,4 +1,5 @@
 import type {
+  MatchBreakdown,
   ScoredCountry,
   ScoredCountryBreakdown,
   ScoredOwner,
@@ -249,6 +250,130 @@ export function scoreCountry(
     furthest_stage: furthest,
     contributions,
   };
+}
+
+// ---------------------------------------------------------------------------
+// scoreCountryByMatch - the same rules as scoreCountry, itemised per match.
+// ---------------------------------------------------------------------------
+
+/**
+ * Break a country's points down game by game, mirroring `scoreCountry`'s rules
+ * exactly. Returns one entry per match that earned (or lost) points, in the
+ * order the matches are given, so a roster can show where each point came from.
+ *
+ * Attribution follows the aggregate engine:
+ *   - result / goals / clean-sheet / upset land on the match they happened in
+ *     (final matches, plus live matches as provisional points);
+ *   - the one-time advancement bonus lands on the match at which the country
+ *     first appears in a knockout stage (granted even before kickoff);
+ *   - the podium bonuses (champion / runner-up / third place) land on the
+ *     deciding match once it is final.
+ *
+ * Summing every entry's `total` equals `scoreCountry(...).total`. Matches that
+ * contribute nothing (0-point results, not-yet-played group games) are omitted.
+ */
+export function scoreCountryByMatch(
+  countryId: number,
+  matches: ScoringMatch[],
+  fifaRank: (countryId: number) => number | null,
+): MatchBreakdown[] {
+  const mine = matches.filter(
+    (m) =>
+      m.home_country_id === countryId || m.away_country_id === countryId,
+  );
+
+  const seenStages = new Set<Stage>();
+  const out: MatchBreakdown[] = [];
+
+  for (const m of mine) {
+    // Advancement is granted the first time the country appears at a knockout
+    // stage (even for a scheduled match). Each country plays at most one match
+    // per stage, so "first seen" is simply that stage's match.
+    let advancement = 0;
+    if (!seenStages.has(m.stage)) {
+      seenStages.add(m.stage);
+      advancement = ADVANCEMENT_POINTS[m.stage];
+    }
+
+    let matchPoints = 0;
+    let goalsForPoints = 0;
+    let goalsAgainstPoints = 0;
+    let cleanSheetPoints = 0;
+    let upsetPoints = 0;
+    let championPoints = 0;
+    let runnerUpPoints = 0;
+    let thirdPlacePoints = 0;
+
+    // Result/goals/clean-sheet/upset come from final and live matches only.
+    if (m.status === "final" || m.status === "live") {
+      const isFinalMatch = m.status === "final";
+      const isHome = m.home_country_id === countryId;
+      const oppId = isHome ? m.away_country_id : m.home_country_id;
+      const gf = (isHome ? m.home_goals : m.away_goals) ?? 0;
+      const ga = (isHome ? m.away_goals : m.home_goals) ?? 0;
+      const mult = ROUND_MULTIPLIER[m.stage];
+
+      goalsForPoints = gf * GOAL_FOR_POINTS * mult;
+      goalsAgainstPoints = ga * GOAL_AGAINST_POINTS * mult;
+      if (ga === 0) cleanSheetPoints = CLEAN_SHEET_POINTS * mult;
+
+      if (m.went_to_shootout) {
+        const myPens = (isHome ? m.home_pens : m.away_pens) ?? 0;
+        const oppPens = (isHome ? m.away_pens : m.home_pens) ?? 0;
+        const won = myPens > oppPens;
+        matchPoints = (won ? SHOOTOUT_WIN_POINTS : SHOOTOUT_LOSS_POINTS) * mult;
+        if (m.stage === "final" && isFinalMatch)
+          won ? (championPoints = CHAMPION_POINTS) : (runnerUpPoints = RUNNER_UP_POINTS);
+        if (m.stage === "third" && isFinalMatch && won) thirdPlacePoints = THIRD_PLACE_POINTS;
+      } else if (gf > ga) {
+        matchPoints = WIN_POINTS * mult;
+        if (m.stage === "group") {
+          const myRank = fifaRank(countryId);
+          const oppRank = fifaRank(oppId);
+          if (myRank != null && oppRank != null && myRank > oppRank) upsetPoints = UPSET_POINTS;
+        }
+        if (m.stage === "final" && isFinalMatch) championPoints = CHAMPION_POINTS;
+        if (m.stage === "third" && isFinalMatch) thirdPlacePoints = THIRD_PLACE_POINTS;
+      } else if (gf === ga) {
+        matchPoints = DRAW_POINTS * mult;
+      } else {
+        matchPoints = LOSS_POINTS * mult;
+        if (m.stage === "final" && isFinalMatch) runnerUpPoints = RUNNER_UP_POINTS;
+      }
+    }
+
+    const total =
+      matchPoints +
+      goalsForPoints +
+      goalsAgainstPoints +
+      cleanSheetPoints +
+      upsetPoints +
+      advancement +
+      championPoints +
+      runnerUpPoints +
+      thirdPlacePoints;
+
+    // Only surface matches that moved the needle.
+    if (total === 0) continue;
+
+    out.push({
+      match_id: m.id,
+      stage: m.stage,
+      is_live: m.status === "live",
+      match_points: matchPoints,
+      goals_for_points: goalsForPoints,
+      goals_against_points: goalsAgainstPoints,
+      clean_sheet_points: cleanSheetPoints,
+      upset_points: upsetPoints,
+      advancement_points: advancement,
+      champion_points: championPoints,
+      runner_up_points: runnerUpPoints,
+      third_place_points: thirdPlacePoints,
+      total,
+    });
+  }
+
+  return out;
 }
 
 // ---------------------------------------------------------------------------

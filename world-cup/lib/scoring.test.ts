@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   scoreCountry,
+  scoreCountryByMatch,
   scoreOwner,
   rankOwners,
   GOLDEN_BOOT_POINTS,
@@ -224,6 +225,70 @@ describe("scoreCountry - live (provisional) scoring", () => {
   it("a finished match contributes no provisional points", () => {
     const s = scoreCountry(1, [m({ home_country_id: 1, away_country_id: 2, home_goals: 1, away_goals: 0 })], rank);
     expect(s.provisional_points).toBe(0);
+  });
+});
+
+describe("scoreCountryByMatch - per-game breakdown", () => {
+  const champPath: ScoringMatch[] = [
+    m({ stage: "r32", home_country_id: 1, away_country_id: 2, home_goals: 1, away_goals: 0 }),
+    m({ stage: "r16", home_country_id: 1, away_country_id: 3, home_goals: 2, away_goals: 1 }),
+    m({ stage: "qf", home_country_id: 1, away_country_id: 4, home_goals: 1, away_goals: 0 }),
+    m({ stage: "sf", home_country_id: 1, away_country_id: 2, home_goals: 3, away_goals: 1 }),
+    m({ stage: "final", home_country_id: 1, away_country_id: 3, home_goals: 1, away_goals: 0 }),
+  ];
+
+  it("sums per-match totals to the same grand total as scoreCountry", () => {
+    const games = scoreCountryByMatch(1, champPath, rank);
+    const perMatchTotal = games.reduce((s, g) => s + g.total, 0);
+    expect(perMatchTotal).toBeCloseTo(scoreCountry(1, champPath, rank).total, 5);
+  });
+
+  it("attributes each category to the match it happened in", () => {
+    const games = scoreCountryByMatch(4, [
+      m({ home_country_id: 4, away_country_id: 1, home_goals: 1, away_goals: 0 }), // upset + clean sheet
+      m({ home_country_id: 4, away_country_id: 3, home_goals: 2, away_goals: 1 }), // upset, conceded 1
+    ], rank);
+    expect(games).toHaveLength(2);
+    expect(games[0]).toMatchObject({ match_points: 3, goals_for_points: 1, clean_sheet_points: 1, upset_points: 5 });
+    expect(games[0].total).toBe(10);
+    expect(games[1]).toMatchObject({ match_points: 3, goals_for_points: 2, goals_against_points: -0.5, upset_points: 5 });
+    expect(games[1].total).toBeCloseTo(9.5, 5);
+  });
+
+  it("attaches the advancement bonus (and champion bonus) to the right game", () => {
+    const games = scoreCountryByMatch(1, champPath, rank);
+    const r32 = games.find((g) => g.stage === "r32");
+    const final = games.find((g) => g.stage === "final");
+    expect(r32?.advancement_points).toBe(2);
+    expect(final?.advancement_points).toBe(2);
+    expect(final?.champion_points).toBe(25);
+  });
+
+  it("includes a not-yet-played knockout game for its advancement bonus only", () => {
+    const games = scoreCountryByMatch(1, [
+      m({ stage: "qf", status: "scheduled", home_country_id: 1, away_country_id: 4 }),
+    ], rank);
+    expect(games).toHaveLength(1);
+    expect(games[0]).toMatchObject({ advancement_points: 2, match_points: 0, total: 2, is_live: false });
+  });
+
+  it("omits games that contributed no points", () => {
+    // Team 2 draws 0-0 in the group (1 draw + 1 clean sheet = 2, kept) and a
+    // scheduled group game (0, dropped).
+    const games = scoreCountryByMatch(2, [
+      m({ home_country_id: 2, away_country_id: 1, home_goals: 0, away_goals: 0 }),
+      m({ status: "scheduled", home_country_id: 2, away_country_id: 3 }),
+    ], rank);
+    expect(games).toHaveLength(1);
+    expect(games[0].total).toBe(2);
+  });
+
+  it("flags live games as provisional", () => {
+    const games = scoreCountryByMatch(1, [
+      m({ status: "live", home_country_id: 1, away_country_id: 2, home_goals: 2, away_goals: 0 }),
+    ], rank);
+    expect(games[0].is_live).toBe(true);
+    expect(games[0].total).toBe(6);
   });
 });
 
