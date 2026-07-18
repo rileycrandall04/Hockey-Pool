@@ -163,6 +163,12 @@ export function scoreCountry(
     let res = 0;
     let csp = 0;
     let ups = 0;
+    // Podium bonuses earned in THIS match. Credited on final matches, and — so
+    // the live scoreboard reflects them — provisionally while the deciding game
+    // is in progress, based on whoever is ahead on the current scoreline.
+    let champ = 0;
+    let runner = 0;
+    let third = 0;
     const gfp = gf * GOAL_FOR_POINTS * mult;
     const gap = ga * GOAL_AGAINST_POINTS * mult;
     if (ga === 0) csp = CLEAN_SHEET_POINTS * mult;
@@ -173,8 +179,8 @@ export function scoreCountry(
       const oppPens = (isHome ? m.away_pens : m.home_pens) ?? 0;
       const won = myPens > oppPens;
       res = (won ? SHOOTOUT_WIN_POINTS : SHOOTOUT_LOSS_POINTS) * mult;
-      if (m.stage === "final" && isFinalMatch) (won ? (championPoints += CHAMPION_POINTS) : (runnerUpPoints += RUNNER_UP_POINTS));
-      if (m.stage === "third" && isFinalMatch && won) thirdPlacePoints += THIRD_PLACE_POINTS;
+      if (m.stage === "final") won ? (champ = CHAMPION_POINTS) : (runner = RUNNER_UP_POINTS);
+      if (m.stage === "third" && won) third = THIRD_PLACE_POINTS;
     } else if (gf > ga) {
       res = WIN_POINTS * mult;
       // Upset bonus: group stage only, beating a better-ranked side.
@@ -183,15 +189,20 @@ export function scoreCountry(
         const oppRank = fifaRank(oppId);
         if (myRank != null && oppRank != null && myRank > oppRank) ups = UPSET_POINTS;
       }
-      if (m.stage === "final" && isFinalMatch) championPoints += CHAMPION_POINTS; // flat
-      if (m.stage === "third" && isFinalMatch) thirdPlacePoints += THIRD_PLACE_POINTS; // flat
+      if (m.stage === "final") champ = CHAMPION_POINTS; // flat (provisional while live)
+      if (m.stage === "third") third = THIRD_PLACE_POINTS; // flat (provisional while live)
     } else if (gf === ga) {
       res = DRAW_POINTS * mult;
+      // A final/third game level right now has no podium leader yet, so no
+      // provisional podium bonus is credited until one side is ahead.
     } else {
       res = LOSS_POINTS * mult;
-      if (m.stage === "final" && isFinalMatch) runnerUpPoints += RUNNER_UP_POINTS; // flat
+      if (m.stage === "final") runner = RUNNER_UP_POINTS; // flat (provisional while live)
     }
 
+    championPoints += champ;
+    runnerUpPoints += runner;
+    thirdPlacePoints += third;
     matchPoints += res;
     goalsForPoints += gfp;
     goalsAgainstPoints += gap;
@@ -203,7 +214,8 @@ export function scoreCountry(
     if (gap !== 0) contributions.goals_against.push(gap);
     if (csp !== 0) contributions.clean_sheet.push(csp);
     if (ups !== 0) contributions.upset.push(ups);
-    if (!isFinalMatch) provisionalPoints += res + gfp + gap + csp + ups;
+    if (!isFinalMatch)
+      provisionalPoints += res + gfp + gap + csp + ups + champ + runner + third;
   }
 
   // Advancement bonuses, one per knockout stage reached (in bracket order).
@@ -338,7 +350,6 @@ export function scoreCountryByMatch(
   mine.forEach((m, i) => {
     if (m.status !== "final" && m.status !== "live") return;
     const r = rows[i];
-    const isFinalMatch = m.status === "final";
     const isHome = m.home_country_id === countryId;
     const oppId = isHome ? m.away_country_id : m.home_country_id;
     const gf = (isHome ? m.home_goals : m.away_goals) ?? 0;
@@ -349,14 +360,17 @@ export function scoreCountryByMatch(
     r.goals_against_points = ga * GOAL_AGAINST_POINTS * mult;
     if (ga === 0) r.clean_sheet_points = CLEAN_SHEET_POINTS * mult;
 
+    // Podium bonuses land on the deciding match — on final games, and
+    // provisionally while the game is live (r.is_live), based on the current
+    // scoreline — so the live breakdown matches the live standings.
     if (m.went_to_shootout) {
       const myPens = (isHome ? m.home_pens : m.away_pens) ?? 0;
       const oppPens = (isHome ? m.away_pens : m.home_pens) ?? 0;
       const won = myPens > oppPens;
       r.match_points = (won ? SHOOTOUT_WIN_POINTS : SHOOTOUT_LOSS_POINTS) * mult;
-      if (m.stage === "final" && isFinalMatch)
+      if (m.stage === "final")
         won ? (r.champion_points = CHAMPION_POINTS) : (r.runner_up_points = RUNNER_UP_POINTS);
-      if (m.stage === "third" && isFinalMatch && won) r.third_place_points = THIRD_PLACE_POINTS;
+      if (m.stage === "third" && won) r.third_place_points = THIRD_PLACE_POINTS;
     } else if (gf > ga) {
       r.match_points = WIN_POINTS * mult;
       if (m.stage === "group") {
@@ -364,13 +378,13 @@ export function scoreCountryByMatch(
         const oppRank = fifaRank(oppId);
         if (myRank != null && oppRank != null && myRank > oppRank) r.upset_points = UPSET_POINTS;
       }
-      if (m.stage === "final" && isFinalMatch) r.champion_points = CHAMPION_POINTS;
-      if (m.stage === "third" && isFinalMatch) r.third_place_points = THIRD_PLACE_POINTS;
+      if (m.stage === "final") r.champion_points = CHAMPION_POINTS;
+      if (m.stage === "third") r.third_place_points = THIRD_PLACE_POINTS;
     } else if (gf === ga) {
       r.match_points = DRAW_POINTS * mult;
     } else {
       r.match_points = LOSS_POINTS * mult;
-      if (m.stage === "final" && isFinalMatch) r.runner_up_points = RUNNER_UP_POINTS;
+      if (m.stage === "final") r.runner_up_points = RUNNER_UP_POINTS;
     }
   });
 

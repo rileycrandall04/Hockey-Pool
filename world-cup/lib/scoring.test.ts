@@ -214,12 +214,42 @@ describe("scoreCountry - live (provisional) scoring", () => {
     expect(s.total).toBeCloseTo(6, 5);
   });
 
-  it("holds the champion bonus until the final is final", () => {
+  it("credits the champion bonus provisionally while leading a live final", () => {
     const live = scoreCountry(1, [m({ stage: "final", status: "live", home_country_id: 1, away_country_id: 2, home_goals: 2, away_goals: 1 })], rank);
-    expect(live.champion_points).toBe(0); // not awarded while live
-    // match 4.5 + GF 3 + GA -0.75 = 6.75 provisional; + advancement final 2 = 8.75
-    expect(live.provisional_points).toBeCloseTo(6.75, 5);
-    expect(live.total).toBeCloseTo(8.75, 5);
+    expect(live.champion_points).toBe(25); // provisional while ahead
+    expect(live.runner_up_points).toBe(0);
+    // match 4.5 + GF 3 + GA -0.75 + champion 25 = 31.75 provisional; + advancement 2 = 33.75
+    expect(live.provisional_points).toBeCloseTo(31.75, 5);
+    expect(live.total).toBeCloseTo(33.75, 5);
+  });
+
+  it("credits the runner-up bonus provisionally while trailing a live final", () => {
+    const live = scoreCountry(1, [m({ stage: "final", status: "live", home_country_id: 1, away_country_id: 2, home_goals: 0, away_goals: 1 })], rank);
+    expect(live.champion_points).toBe(0);
+    expect(live.runner_up_points).toBe(10); // provisional while behind
+    // match (loss) 0 + GF 0 + GA -0.5*1.5 + runner-up 10 = 9.25 provisional; + advancement 2
+    expect(live.provisional_points).toBeCloseTo(9.25, 5);
+    expect(live.total).toBeCloseTo(11.25, 5);
+  });
+
+  it("credits no podium bonus while a live final is level", () => {
+    const live = scoreCountry(1, [m({ stage: "final", status: "live", home_country_id: 1, away_country_id: 2, home_goals: 1, away_goals: 1 })], rank);
+    expect(live.champion_points).toBe(0);
+    expect(live.runner_up_points).toBe(0);
+  });
+
+  it("credits the third-place bonus provisionally while leading a live third-place game", () => {
+    const live = scoreCountry(1, [m({ stage: "third", status: "live", home_country_id: 1, away_country_id: 2, home_goals: 1, away_goals: 0 })], rank);
+    expect(live.third_place_points).toBe(8);
+    // trailing side gets no third-place bonus (4th place earns nothing)
+    const trailing = scoreCountry(2, [m({ stage: "third", status: "live", home_country_id: 1, away_country_id: 2, home_goals: 1, away_goals: 0 })], rank);
+    expect(trailing.third_place_points).toBe(0);
+  });
+
+  it("locks in the champion bonus once the final is final", () => {
+    const done = scoreCountry(1, [m({ stage: "final", status: "final", home_country_id: 1, away_country_id: 2, home_goals: 2, away_goals: 1 })], rank);
+    expect(done.champion_points).toBe(25);
+    expect(done.provisional_points).toBe(0); // no longer provisional
   });
 
   it("a finished match contributes no provisional points", () => {
