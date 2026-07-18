@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { createServiceClient } from "@/lib/supabase/server";
 import { requireLeagueView } from "@/lib/league-access";
@@ -5,6 +6,7 @@ import { computeStandings } from "@/lib/standings";
 import { NavBar } from "@/components/nav-bar";
 import { Flag } from "@/components/flag";
 import { RecentResults } from "@/components/recent-results";
+import { PoolProjection } from "@/components/pool-projection";
 import { GoldenBootRace } from "@/components/golden-boot-race";
 import { GoldenBootIcon } from "@/components/golden-boot-icon";
 import { TodaysGames } from "@/components/todays-games";
@@ -95,7 +97,8 @@ export default async function LeagueStandingsPage({
         {anyLive && (
           <div className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
             🔴 Games in progress — totals include <strong>provisional</strong> live points (results,
-            goals, clean sheets). They lock in when each match goes final.
+            goals, clean sheets, and the 1st/2nd/3rd-place bonus in a live final or third-place game).
+            They lock in when each match goes final.
           </div>
         )}
 
@@ -215,11 +218,26 @@ export default async function LeagueStandingsPage({
           </div>
         )}
 
+        {drafted && teams.length >= 2 && (
+          <Suspense fallback={<ProjectionSkeleton />}>
+            <PoolProjection leagueId={leagueId} rows={rows} />
+          </Suspense>
+        )}
+
         <GoldenBootRace leagueId={leagueId} />
         <div className="mt-6">
           <RecentResults leagueId={leagueId} />
         </div>
       </main>
     </>
+  );
+}
+
+function ProjectionSkeleton() {
+  return (
+    <section className="mt-6">
+      <div className="mb-2 h-4 w-40 animate-pulse rounded bg-puck-border" />
+      <div className="h-32 animate-pulse rounded-xl border border-puck-border bg-puck-card" />
+    </section>
   );
 }
